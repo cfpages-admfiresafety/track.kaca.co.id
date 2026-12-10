@@ -1,0 +1,22 @@
+{
+  "site": "https://track.kaca.co.id",
+  "generated": "2026-12-10",
+  "items": [
+    {
+      "url": "/",
+      "score": 38,
+      "verdict": "NOT-INDEXABLE",
+      "failing": [
+        "robots_meta",
+        "robots_txt",
+        "canonical",
+        "sitemap",
+        "indegree",
+        "word_count",
+        "title",
+        "meta_description",
+        "structured_data"
+      ]
+    }
+  ]
+}
