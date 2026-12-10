@@ -19,4 +19,4 @@
 
 | URL | Score | Verdict | Failing checks |
 |---|---:|---|---|
-| `/` | 38 | NOT-INDEXABLE | robots_meta, robots_txt, canonical, sitemap, indegree, word_count, title, meta_description, structured_data |
+| `/` | 71 | NOT-INDEXABLE | robots_txt, sitemap, indegree, word_count |

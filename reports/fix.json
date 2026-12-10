@@ -4,18 +4,13 @@
   "items": [
     {
       "url": "/",
-      "score": 38,
+      "score": 71,
       "verdict": "NOT-INDEXABLE",
       "failing": [
-        "robots_meta",
         "robots_txt",
-        "canonical",
         "sitemap",
         "indegree",
-        "word_count",
-        "title",
-        "meta_description",
-        "structured_data"
+        "word_count"
       ]
     }
   ]
