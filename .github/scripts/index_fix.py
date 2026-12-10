@@ -333,6 +333,64 @@ FIXERS = {
 args_apply_global = False
 
 
+def _load_audit_mod():
+    import importlib.util
+
+    p = Path(__file__).resolve().parent / "indexability_audit.py"
+    if not p.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("indexability_audit", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _audit_verdicts(audit, texts, brand, base_url, disallow, sitemap, today):
+    with tempfile.TemporaryDirectory() as d:
+        troot = Path(d)
+        for rel, t in texts.items():
+            fp = troot / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(t, encoding="utf-8", errors="surrogateescape")
+        files = sorted(troot.rglob("*.html"), key=lambda p: p.relative_to(troot).as_posix())
+        pages = audit.build_pages(troot, files, brand, 0.75, today, True)
+        out = {}
+        for url, page in pages.items():
+            try:
+                res = audit.evaluate(page, brand=brand, disallow=disallow, sitemap=sitemap, today=today, fetch_live=False, base_url=base_url, dup_threshold=0.75)
+                out[url] = res["verdict"]
+            except Exception:  # noqa: BLE001
+                out[url] = "NOT-INDEXABLE"
+        return out
+
+
+def verify_audit_delta(root, originals, fixed, brand, base_url, sitemap_rel):
+    audit = _load_audit_mod()
+    if audit is None:
+        return {"ok": True, "skipped": "indexability_audit.py not found beside index_fix.py"}
+    import datetime
+
+    today = datetime.date.today().isoformat()
+    robots_path = root / "robots.txt"
+    disallow = audit.parse_robots(robots_path.read_text(encoding="utf-8", errors="replace"))[0] if robots_path.is_file() else []
+    sm_path = audit.resolve_sitemap(root, sitemap_rel)
+    sitemap = audit.parse_sitemap(sm_path.read_text(encoding="utf-8", errors="replace")) if sm_path else {}
+    before = _audit_verdicts(audit, originals, brand, base_url, disallow, sitemap, today)
+    after = _audit_verdicts(audit, fixed, brand, base_url, disallow, sitemap, today)
+    rank = {"NOT-INDEXABLE": 0, "FIX-FIRST": 1, "WORTHY": 2}
+    regressions = [u for u in before if u in after and rank.get(after[u], 0) < rank.get(before[u], 0)]
+
+    def counts(v):
+        c = {"WORTHY": 0, "FIX-FIRST": 0, "NOT-INDEXABLE": 0}
+        for x in v.values():
+            c[x] = c.get(x, 0) + 1
+        return c
+
+    cb, ca = counts(before), counts(after)
+    ok = (not regressions) and ca["NOT-INDEXABLE"] <= cb["NOT-INDEXABLE"]
+    return {"ok": ok, "before": cb, "after": ca, "regressions": regressions}
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Deterministic on-page indexability fixer")
     p.add_argument("command", nargs="?", default="fix", choices=["fix", "verify"])
@@ -346,6 +404,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--json-out", default="")
     p.add_argument("--max-changes", type=int, default=0)
     p.add_argument("--allow-untracked", action="store_true")
+    p.add_argument("--no-verify", action="store_true")
     return p.parse_args(argv)
 
 
@@ -359,13 +418,16 @@ def run(args: argparse.Namespace) -> int:
     files = discover(root, args.allow_untracked)
     brand = args.brand or (args.base_url.replace("https://", "").replace("http://", "").split("/")[0] if args.base_url else "")
 
-    report = {"mode": "apply" if args.apply else "dry-run", "fixes": fixes, "files": len(files), "changed_files": 0, "changes": {}, "per_file": {}}
+    report = {"mode": "apply" if args.apply else "dry-run", "fixes": fixes, "files": len(files), "changed_files": 0, "changes": {}, "per_file": {}, "verify": None}
     total_changes = 0
+    originals: dict[str, str] = {}
+    planned: dict[str, tuple] = {}
     for path in files:
         rel = path.relative_to(root).as_posix()
         text, bom = read_doc(path)
         if len(text.encode("utf-8", "surrogateescape")) > MAX_FILE_BYTES:
             continue
+        originals[rel] = text
         ctx = {"url": path_to_url(rel), "rel": rel, "brand": brand, "base_url": args.base_url, "h1": (H1_RE.search(text).group(1) if H1_RE.search(text) else "")}
         new_text = text
         file_changes: list[str] = []
@@ -384,8 +446,20 @@ def run(args: argparse.Namespace) -> int:
             total_changes += len(file_changes)
             report["changed_files"] += 1
             report["per_file"][rel] = file_changes
-            if args.apply:
-                write_doc(path, new_text, bom)
+            planned[rel] = (path, new_text, bom)
+
+    verify_enabled = not getattr(args, "no_verify", False)
+    if planned and verify_enabled:
+        fixed_map = {rel: (planned[rel][1] if rel in planned else t) for rel, t in originals.items()}
+        gate = verify_audit_delta(root, originals, fixed_map, brand, args.base_url, args.sitemap)
+        report["verify"] = gate
+        if not gate["ok"]:
+            print(json.dumps({"status": "verify-failed", "regressions": gate.get("regressions", [])[:10], "before": gate.get("before"), "after": gate.get("after")}))
+            return 1
+
+    if args.apply:
+        for rel, (path, new_text, bom) in planned.items():
+            write_doc(path, new_text, bom)
 
     sitemap_note = []
     if "sitemap" in fixes:
@@ -409,6 +483,12 @@ def run(args: argparse.Namespace) -> int:
         ]
         for k, v in sorted(report["changes"].items()):
             lines.append(f"| {k} | {v} |")
+        if report.get("verify") and not report["verify"].get("skipped"):
+            v = report["verify"]
+            lines += ["", "## Self-verification (audit before vs after)", "", "| Verdict | Before | After |", "|---|---:|---:|"]
+            for k in ("WORTHY", "FIX-FIRST", "NOT-INDEXABLE"):
+                lines.append(f"| {k} | {v['before'].get(k, 0)} | {v['after'].get(k, 0)} |")
+            lines.append(f"| Regressions | - | {len(v['regressions'])} |")
         lines += ["", "## Per-file (first 200)", "", "| File | Changes |", "|---|---|"]
         for rel, chs in list(report["per_file"].items())[:200]:
             lines.append(f"| `{rel}` | {', '.join(chs)[:200]} |")

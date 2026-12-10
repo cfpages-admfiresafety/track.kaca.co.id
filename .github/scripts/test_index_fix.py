@@ -144,5 +144,23 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("2020-01-01", xml)
 
 
+class GateTest(unittest.TestCase):
+    def test_gate_flags_regression(self):
+        with tempfile.TemporaryDirectory() as d:
+            orig = {"index.html": doc('<link rel="canonical" href="https://kaca.co.id/">')}
+            fixed = {"index.html": doc('<meta name="robots" content="noindex"><link rel="canonical" href="https://kaca.co.id/">')}
+            res = fx.verify_audit_delta(pathlib.Path(d), orig, fixed, "Kaca.co.id", "https://kaca.co.id", "sitemap.xml")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["regressions"])
+
+    def test_gate_passes_when_blocked_drops(self):
+        with tempfile.TemporaryDirectory() as d:
+            orig = {"index.html": doc('<meta name="robots" content="noindex">')}
+            fixed = {"index.html": doc()}
+            res = fx.verify_audit_delta(pathlib.Path(d), orig, fixed, "Kaca.co.id", "https://kaca.co.id", "sitemap.xml")
+        self.assertTrue(res["ok"])
+        self.assertLessEqual(res["after"]["NOT-INDEXABLE"], res["before"]["NOT-INDEXABLE"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
